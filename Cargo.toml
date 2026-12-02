@@ -1,0 +1,22 @@
+[package]
+name = "filmr-aviutl2-filter"
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+description = "filmr film simulation as an AviUtl2 filter plugin (.auf2), built with aviutl2-rs"
+
+[lib]
+name = "filmr_filter"
+crate-type = ["cdylib"]
+
+[dependencies]
+aviutl2 = { git = "https://github.com/sevenc-nanashi/aviutl2-rs", package = "aviutl2" }
+filmr = "0.13.2"
+image = { version = "0.25", default-features = false }
+rand = "0.8"
+rand_distr = "0.4"
+rayon = "1.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
