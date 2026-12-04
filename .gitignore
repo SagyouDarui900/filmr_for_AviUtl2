@@ -1,5 +1,6 @@
 /target/
 *.pdb
+*.zip
 **/*.rs.bk
 .DS_Store
 Thumbs.db

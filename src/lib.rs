@@ -29,7 +29,7 @@
 //! chromatic aberration ~85ms, matrix develop ~260ms, spectral output
 //! ~310ms. Halation can be turned off (saves ~100ms in both modes).
 //! Half-resolution processing runs the whole pipeline at 960x540
-//! (~130ms) and upscales; grain is applied inside the pipeline at
+//! (about 0.25s/frame including downscaling and upscaling) and upscales; grain is applied inside the pipeline at
 //! half resolution, so after upscaling it looks slightly softer and
 //! larger than at full resolution. Log level is WARN in release
 //! builds: filmr logs one INFO line per stage per frame, which
@@ -89,8 +89,8 @@ use rayon::prelude::*;
 /// `get_all_stocks()` constructs every preset (layer stacks included),
 /// so rebuilding it per frame would add noticeable overhead.
 /// Also normalizes filmr 0.13.2 preset quirks: clears `dye_spectrum`
-/// (present only on Lucky Color 200, whose spectral output path skips the
-/// calibrated filmic tone curve and renders mid-gray near white).
+/// on Lucky Color 200, whose spectral output path skips the calibrated
+/// filmic tone curve and renders mid-gray near white.
 fn all_stocks() -> &'static Vec<Arc<FilmStock>> {
     static STOCKS: OnceLock<Vec<Arc<FilmStock>>> = OnceLock::new();
     // get_all_stocks() returns Rc, which is neither Send nor Sync, so
@@ -100,9 +100,11 @@ fn all_stocks() -> &'static Vec<Arc<FilmStock>> {
             .into_iter()
             .map(|s| {
                 let mut stock = (*s).clone();
-                if let Some(ref mut stack) = stock.layer_stack {
-                    for layer in &mut stack.layers {
-                        layer.dye_spectrum = None;
+                if stock.manufacturer == "Lucky" && stock.name == "Color 200" {
+                    if let Some(ref mut stack) = stock.layer_stack {
+                        for layer in &mut stack.layers {
+                            layer.dye_spectrum = None;
+                        }
                     }
                 }
                 Arc::new(stock)
@@ -112,11 +114,19 @@ fn all_stocks() -> &'static Vec<Arc<FilmStock>> {
 }
 
 fn find_stock(manufacturer: &str, name: &str) -> Arc<FilmStock> {
-    all_stocks()
+    if let Some(stock) = all_stocks()
         .iter()
         .find(|s| s.manufacturer == manufacturer && s.name == name)
-        .cloned()
-        .unwrap_or_else(|| all_stocks()[0].clone())
+    {
+        return stock.clone();
+    }
+    aviutl2::tracing::warn!(
+        "Film stock not found: {} {}; falling back to {}",
+        manufacturer,
+        name,
+        all_stocks()[0].full_name()
+    );
+    all_stocks()[0].clone()
 }
 
 /// One blurred noise texture, cached per size and grain sigma.
@@ -143,9 +153,12 @@ fn grain_texture(width: u32, height: u32, sigma: f32) -> Arc<Vec<f32>> {
     }
     let n = (width * height) as usize;
     let mut tex = vec![0.0f32; n];
-    tex.par_iter_mut().for_each(|p| {
+    let dist = Normal::new(0.0f32, 1.0f32).unwrap();
+    tex.par_chunks_mut(width as usize).for_each(|row| {
         let mut rng = rand::thread_rng();
-        *p = Normal::new(0.0f32, 1.0f32).unwrap().sample(&mut rng);
+        for p in row {
+            *p = dist.sample(&mut rng);
+        }
     });
     if sigma >= 0.5 {
         let mut img: image::ImageBuffer<Rgb<f32>, Vec<f32>> =
@@ -433,10 +446,15 @@ fn compute_wb_gains(
     let balance_from_rgb = |ar: f32, ag: f32, ab: f32| -> [f32; 3] {
         let lum = (ar + ag + ab) / 3.0;
         let eps = 1e-9;
+        // Clamp per-channel WB ratio to +/-2 stops (0.25..=4.0) so near-zero
+        // channels on monochromatic images do not produce extreme gains.
+        let gr = (lum / ar.max(eps)).clamp(0.25, 4.0);
+        let gg = (lum / ag.max(eps)).clamp(0.25, 4.0);
+        let gb = (lum / ab.max(eps)).clamp(0.25, 4.0);
         [
-            (1.0 + (lum / ar.max(eps) - 1.0) * s) * warmth_gains[0],
-            (1.0 + (lum / ag.max(eps) - 1.0) * s) * warmth_gains[1],
-            (1.0 + (lum / ab.max(eps) - 1.0) * s) * warmth_gains[2],
+            (1.0 + (gr - 1.0) * s) * warmth_gains[0],
+            (1.0 + (gg - 1.0) * s) * warmth_gains[1],
+            (1.0 + (gb - 1.0) * s) * warmth_gains[2],
         ]
     };
 
@@ -581,9 +599,9 @@ fn apply_grain(out: &mut RgbImage, film: &FilmStock, grain_seed: u64) {
             let out0 = (lin0 + strength * nr).clamp(0.0, 1.0);
             let out1 = (lin1 + strength * ng).clamp(0.0, 1.0);
             let out2 = (lin2 + strength * nb).clamp(0.0, 1.0);
-            px[0] = l2s[(out0 * l2s_scale) as usize];
-            px[1] = l2s[(out1 * l2s_scale) as usize];
-            px[2] = l2s[(out2 * l2s_scale) as usize];
+            px[0] = l2s[(out0 * l2s_scale).round() as usize];
+            px[1] = l2s[(out1 * l2s_scale).round() as usize];
+            px[2] = l2s[(out2 * l2s_scale).round() as usize];
         });
 }
 
@@ -1093,23 +1111,63 @@ pub struct FilterConfig {
     },
 }
 
+fn nearest_keyframe_index(
+    section_frames: &[usize],
+    end_frame: usize,
+    current_scene_frame: usize,
+    param_len: usize,
+) -> usize {
+    if param_len <= 1 {
+        return 0;
+    }
+    let mut keyframes = Vec::with_capacity(section_frames.len() + 1);
+    keyframes.extend_from_slice(section_frames);
+    if keyframes.last().copied() != Some(end_frame) {
+        keyframes.push(end_frame);
+    }
+    keyframes.truncate(param_len);
+    keyframes
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, f)| f.abs_diff(current_scene_frame))
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+        .min(param_len - 1)
+}
+
 fn set_track_at_frame(
     anchor: &mut FilterProcAnchor<()>,
     name: &str,
     value: f32,
-    frame: u32,
-    frame_total: u32,
+    scene_frame: usize,
+    end_frame: usize,
 ) {
     let effect = anchor.effect;
-    let idx = match anchor.read_section().get_effect_track_info(effect, name) {
-        Ok(info) if info.params.len() >= 2 && frame_total > 1 => {
-            if frame + 1 >= frame_total || frame * 2 >= frame_total {
-                info.params.len() - 1
-            } else {
-                0
+    let object = anchor.object;
+    let idx = {
+        let read = anchor.read_section();
+        match read.get_effect_track_info(effect, name) {
+            Ok(info) if info.params.len() >= 2 => {
+                let section_frames = read
+                    .get_object_section_frames(object)
+                    .unwrap_or_default();
+                if section_frames.is_empty() {
+                    if scene_frame >= end_frame {
+                        info.params.len() - 1
+                    } else {
+                        0
+                    }
+                } else {
+                    nearest_keyframe_index(
+                        &section_frames,
+                        end_frame,
+                        scene_frame,
+                        info.params.len(),
+                    )
+                }
             }
+            _ => 0,
         }
-        _ => 0,
     };
     anchor.set_filter_item_track_value(name, idx, value);
 }
@@ -1132,8 +1190,8 @@ fn register_light_leak_anchors(
     let rot_rad = (config.leak_rotation as f32).to_radians();
     let hx = ax + r_px * rot_rad.cos();
     let hy = ay + r_px * rot_rad.sin();
-    let frame = video.object.frame;
-    let frame_total = video.object.frame_total;
+    let scene_frame = (video.object.frame_s + video.object.frame) as usize;
+    let end_frame = video.object.frame_e as usize;
     let (lr, lg, lb) = config.leak_color.to_rgb();
 
     let Some(mut anchor) = video.anchor() else {
@@ -1160,8 +1218,8 @@ fn register_light_leak_anchors(
         move |_, anchor| {
             let nx = (anchor.x / w_f + 0.5).clamp(0.0, 1.0);
             let ny = (anchor.y / h_f + 0.5).clamp(0.0, 1.0);
-            set_track_at_frame(anchor, "リーク位置X", nx, frame, frame_total);
-            set_track_at_frame(anchor, "リーク位置Y", ny, frame, frame_total);
+            set_track_at_frame(anchor, "リーク位置X", nx, scene_frame, end_frame);
+            set_track_at_frame(anchor, "リーク位置Y", ny, scene_frame, end_frame);
             Ok(())
         },
     );
@@ -1179,16 +1237,16 @@ fn register_light_leak_anchors(
             let dist = (dx * dx + dy * dy).sqrt();
             let new_radius = (dist / min_dim).clamp(0.05, 1.0);
             let new_rot = dy.atan2(dx).to_degrees().rem_euclid(360.0);
-            set_track_at_frame(anchor, "リーク半径", new_radius, frame, frame_total);
-            set_track_at_frame(anchor, "リーク回転", new_rot, frame, frame_total);
+            set_track_at_frame(anchor, "リーク半径", new_radius, scene_frame, end_frame);
+            set_track_at_frame(anchor, "リーク回転", new_rot, scene_frame, end_frame);
             Ok(())
         },
     );
 }
 
 fn downsample_rgba_half(pixels: &[RgbaPixel], width: usize, height: usize) -> RgbImage {
-    let hw = (width / 2).max(1);
-    let hh = (height / 2).max(1);
+    let hw = width.div_ceil(2);
+    let hh = height.div_ceil(2);
     let mut out = RgbImage::new(hw as u32, hh as u32);
     out.as_mut()
         .par_chunks_exact_mut(hw * 3)
@@ -1373,6 +1431,8 @@ impl FilterPlugin for FilmrFilter {
                 }
                 if acc_sim.white_balance_mode == WhiteBalanceMode::Gray {
                     acc_sim.white_balance_mode = WhiteBalanceMode::Auto;
+                } else if acc_sim.white_balance_mode == WhiteBalanceMode::White {
+                    acc_sim.white_balance_mode = WhiteBalanceMode::Off;
                 }
                 process_image(&proc_input, &stock, &acc_sim)
             }
@@ -1519,5 +1579,105 @@ mod tests {
         assert_eq!(half.width(), 1);
         assert_eq!(half.height(), 1);
         assert_eq!(half.get_pixel(0, 0).0, [150, 0, 0]);
+    }
+
+    #[test]
+    fn downsample_rgba_half_includes_odd_edge() {
+        // 5x3 image where only the last column/row is bright.
+        let mut pixels = vec![RgbaPixel { r: 0, g: 0, b: 0, a: 255 }; 5 * 3];
+        pixels[4] = RgbaPixel { r: 200, g: 0, b: 0, a: 255 };
+        pixels[2 * 5 + 4] = RgbaPixel { r: 0, g: 200, b: 0, a: 255 };
+        let half = downsample_rgba_half(&pixels, 5, 3);
+        assert_eq!(half.width(), 3);
+        assert_eq!(half.height(), 2);
+        assert!(half.get_pixel(2, 0).0[0] > 0);
+        assert!(half.get_pixel(2, 1).0[1] > 0);
+    }
+
+    #[test]
+    fn all_57_stock_choices_map_to_distinct_stocks() {
+        let mut items = FilterConfig::to_config_items();
+        let count = match &items[0] {
+            aviutl2::filter::FilterConfigItem::Select(s) => s.items.len(),
+            _ => panic!("expected stock select at index 0"),
+        };
+        assert_eq!(count, 57);
+        let mut seen = std::collections::HashSet::new();
+        for idx in 0..count {
+            let val = match &items[0] {
+                aviutl2::filter::FilterConfigItem::Select(s) => s.items[idx].value,
+                _ => unreachable!(),
+            };
+            if let aviutl2::filter::FilterConfigItem::Select(s) = &mut items[0] {
+                s.value = val;
+            }
+            let cfg = FilterConfig::from_config_items(&items);
+            let stock = cfg.stock.stock();
+            assert!(
+                seen.insert((stock.manufacturer.clone(), stock.name.clone())),
+                "duplicate or fallback stock for choice index {}: {} {}",
+                idx,
+                stock.manufacturer,
+                stock.name
+            );
+        }
+        assert_eq!(seen.len(), 57);
+    }
+
+    #[test]
+    fn nearest_keyframe_index_selects_closest_section() {
+        // 2 sections (start=10, mid=50, end=100) -> 3 keyframe points: [10, 50, 100]
+        assert_eq!(nearest_keyframe_index(&[10, 50], 100, 10, 3), 0);
+        assert_eq!(nearest_keyframe_index(&[10, 50], 100, 29, 3), 0);
+        assert_eq!(nearest_keyframe_index(&[10, 50], 100, 35, 3), 1);
+        assert_eq!(nearest_keyframe_index(&[10, 50], 100, 50, 3), 1);
+        assert_eq!(nearest_keyframe_index(&[10, 50], 100, 80, 3), 2);
+        assert_eq!(nearest_keyframe_index(&[10, 50], 100, 100, 3), 2);
+        assert_eq!(nearest_keyframe_index(&[10], 100, 50, 1), 0);
+    }
+
+    #[test]
+    fn wb_gains_clamped_on_monochromatic_image() {
+        let mut img: image::ImageBuffer<Rgb<f32>, Vec<f32>> = image::ImageBuffer::new(4, 4);
+        for p in img.pixels_mut() {
+            *p = Rgb([1.0, 0.0, 0.0]);
+        }
+        let mut sim = SimulationConfig::default();
+        sim.white_balance_strength = 1.0;
+        sim.warmth = 0.0;
+        for mode in [
+            WhiteBalanceMode::Auto,
+            WhiteBalanceMode::Gray,
+            WhiteBalanceMode::White,
+        ] {
+            sim.white_balance_mode = mode;
+            let gains = compute_wb_gains(&img, &sim);
+            for g in gains {
+                assert!(g.is_finite() && (0.25..=4.0).contains(&g), "unclamped gain: {g}");
+            }
+        }
+    }
+
+    #[test]
+    fn filmic_light_leak_modifies_buffer_only_when_enabled() {
+        let mut buf: image::ImageBuffer<Rgb<f32>, Vec<f32>> = image::ImageBuffer::new(16, 16);
+        let mut cfg = LightLeakConfig {
+            enabled: false,
+            leaks: vec![LightLeak {
+                position: (0.5, 0.5),
+                color: [1.0, 0.4, 0.1],
+                radius: 0.4,
+                intensity: 1.0,
+                shape: LightLeakShape::Organic,
+                rotation: 0.3,
+                roughness: 0.5,
+            }],
+        };
+        apply_filmic_light_leak(&mut buf, &cfg);
+        assert!(buf.as_raw().iter().all(|&v| v == 0.0));
+
+        cfg.enabled = true;
+        apply_filmic_light_leak(&mut buf, &cfg);
+        assert!(buf.get_pixel(8, 8).0[0] > 0.1);
     }
 }

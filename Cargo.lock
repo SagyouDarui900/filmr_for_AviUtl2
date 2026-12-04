@@ -35,7 +35,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "aviutl2"
 version = "0.56.0"
-source = "git+https://github.com/sevenc-nanashi/aviutl2-rs#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
+source = "git+https://github.com/sevenc-nanashi/aviutl2-rs?rev=92f01d1c934c5f6dd99eb64111dde2cc25c73dd3#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
 dependencies = [
  "anyhow",
  "aviutl2-alias",
@@ -62,7 +62,7 @@ dependencies = [
 [[package]]
 name = "aviutl2-alias"
 version = "0.56.0"
-source = "git+https://github.com/sevenc-nanashi/aviutl2-rs#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
+source = "git+https://github.com/sevenc-nanashi/aviutl2-rs?rev=92f01d1c934c5f6dd99eb64111dde2cc25c73dd3#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
 dependencies = [
  "duplicate",
  "indexmap",
@@ -72,7 +72,7 @@ dependencies = [
 [[package]]
 name = "aviutl2-macros"
 version = "0.56.0"
-source = "git+https://github.com/sevenc-nanashi/aviutl2-rs#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
+source = "git+https://github.com/sevenc-nanashi/aviutl2-rs?rev=92f01d1c934c5f6dd99eb64111dde2cc25c73dd3#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
 dependencies = [
  "decimal-rs",
  "either",
@@ -86,7 +86,7 @@ dependencies = [
 [[package]]
 name = "aviutl2-sys"
 version = "0.56.0"
-source = "git+https://github.com/sevenc-nanashi/aviutl2-rs#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
+source = "git+https://github.com/sevenc-nanashi/aviutl2-rs?rev=92f01d1c934c5f6dd99eb64111dde2cc25c73dd3#92f01d1c934c5f6dd99eb64111dde2cc25c73dd3"
 dependencies = [
  "windows-sys",
 ]
