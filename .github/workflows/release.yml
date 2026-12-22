@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Locate fxc.exe
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($fxc) {
+            "FXC=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "fxc.exe found: $($fxc.FullName)"
+          } else {
+            Write-Host "fxc.exe not found; build.rs will search the default SDK path"
+          }
+
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Verify GPU shaders
+        shell: pwsh
+        run: |
+          $cso = Get-ChildItem -Path target\x86_64-pc-windows-msvc\release\build -Recurse -Filter *.cso -ErrorAction SilentlyContinue
+          Write-Host "Found $($cso.Count) .cso files"
+          if ($cso.Count -lt 11) {
+            Write-Error "Expected 11 compiled shaders (.cso), found $($cso.Count). The GPU path would be disabled in the release."
+            exit 1
+          }
+
+      - name: Test
+        run: cargo test --release --target x86_64-pc-windows-msvc
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item target\x86_64-pc-windows-msvc\release\filmr_filter.dll filmr_filter.auf2
+          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
+          if (($tag.Split('.')).Count -eq 2) { $tag = "$tag.0" }
+          $zip = "filmr_for_AviUtl2-v$tag.zip"
+          Compress-Archive -Path filmr_filter.auf2, README.md, LICENSE -DestinationPath $zip
+          "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Package: $zip"
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ZIP_NAME }}

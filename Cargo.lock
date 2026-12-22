@@ -261,6 +261,7 @@ version = "0.3.0"
 dependencies = [
  "aviutl2",
  "filmr",
+ "half",
  "image",
  "rand",
  "rand_distr",
