@@ -1,6 +1,6 @@
 [package]
 name = "filmr-aviutl2-filter"
-version = "0.3.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 description = "filmr film simulation as an AviUtl2 filter plugin (.auf2), built with aviutl2-rs"
