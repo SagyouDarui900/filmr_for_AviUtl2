@@ -2937,8 +2937,13 @@ mod tests {
             None,
             motion_blur_params(&sim, 64),
         );
-        // Radius in proc pixels: 0.3 * min(64, 48) = 14.4.
-        assert_eq!(c.leak_pos_radius, [0.85, 0.15, 14.4, 1.0]);
+        // Radius in proc pixels: 0.3 * min(64, 48) = 14.4. The f32 product
+        // 0.3 * 48.0 is 14.400001, one ulp from the 14.4 literal, so
+        // compare with a tolerance instead of exact equality.
+        assert!((c.leak_pos_radius[0] - 0.85).abs() < 1e-6);
+        assert!((c.leak_pos_radius[1] - 0.15).abs() < 1e-6);
+        assert!((c.leak_pos_radius[2] - 14.4).abs() < 1e-4);
+        assert_eq!(c.leak_pos_radius[3], 1.0);
         assert_eq!(c.leak_shape[0], 3.0); // Plasma
         assert!((c.leak_rot_rough[0] - 25.0f32.to_radians().sin()).abs() < 1e-6);
         assert!((c.leak_rot_rough[1] - 25.0f32.to_radians().cos()).abs() < 1e-6);
